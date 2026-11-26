@@ -1,7 +1,6 @@
 import time
 import curses
-from rendering.composition import handle_resize
-
+from state_machine import Application
 
 
 
@@ -11,22 +10,16 @@ def main(stdscr):
     except curses.error:
         pass
 
+    app = Application(stdscr)
     stdscr.nodelay(True)
-    current_sect = 0
-    handle_resize(stdscr, current_sect)
+    
     
 
     while True:
         curses.doupdate()
 
         key = stdscr.getch()
-        if key == -1: pass
-        elif key == curses.KEY_RESIZE: 
-            handle_resize(stdscr, current_sect)
-        
-        
-
-
+        app.update(key)
 
         time.sleep(0.01)
 

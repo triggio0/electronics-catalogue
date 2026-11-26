@@ -16,3 +16,7 @@ def draw_transparent(win, y, x, line):
     for dx, ch in enumerate(line):
         if ch != " ":
             safe_addstr(win, y, x + dx, ch)
+
+def draw_2d(win, y, x, lines):
+    for row, line in enumerate(lines):
+        safe_addstr(win, y + row, x, line)

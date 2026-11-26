@@ -1,51 +1,55 @@
 import curses
 import tomllib
 from pathlib import Path
-from .helpers import safe_addstr, draw_transparent
+from .helpers import safe_addstr, draw_transparent, draw_2d
 
 ART_PATH = Path(__file__).resolve().parent.parent / "graphics" / "book_art.toml"
-SECTIONS = ["res", "cap", "ind", "dio", "led", "bjt", "msf", "rly", "fus", "pot", "msc"]
 
 MIN_BOOK_H = 10
 MIN_BOOK_W = 10
 
-def handle_resize(stdscr, current_sect):
-    std_h, std_w = stdscr.getmaxyx()
+
+def generate_book_window(stdscr):
     UPPER_BORDER, LOWER_BORDER, SIDES_BORDER = (4, 3, 5)
+
+    std_h, std_w = stdscr.getmaxyx()
     book_h, book_w = (std_h - (UPPER_BORDER + LOWER_BORDER), std_w - 2*SIDES_BORDER)
     book_y, book_x = (UPPER_BORDER, SIDES_BORDER)
     if book_w % 2 == 1: book_w -=1
     if book_h < MIN_BOOK_H: invalid_size(stdscr)
     if book_w < MIN_BOOK_W: invalid_size(stdscr)
-    book_win = curses.newwin(book_h, book_w, book_y, book_x)
-    compose_book(book_win)
+    return curses.newwin(book_h, book_w, book_y, book_x)
     
+def generate_tabs_window(book_win):
+    book_h, book_w = book_win.getmaxyx()
     tabs_h, tabs_w = (book_h - 2 - 5, 6) # set tabs_w =5 for 3 tabs, =6 for 4
     tabs_y, tabs_x = (2, book_w - tabs_w ) # relative to book
-    tabs_win = book_win.derwin(tabs_h, tabs_w, tabs_y, tabs_x)
-    compose_tabs(tabs_win, current_sect)
+    return book_win.derwin(tabs_h, tabs_w, tabs_y, tabs_x)
 
-    stdscr.clear()
-    stdscr.noutrefresh()
-    
-    book_win.noutrefresh()
-    tabs_win.noutrefresh()
-
+def generate_pages_windows(book_win):
+    book_h, book_w = book_win.getmaxyx()
+    book_centerline = book_w//2
+    page_h, page_w = (book_h - 6, (book_w - 24)//2 ) # 5 (left pages) + 5 (right pages) + 1 (right padding) + 13 (center)
+    l_page_y, l_page_x = (1, 6)
+    r_page_y, r_page_x = (1, 6 + page_w + 11)
+    l_page_win = book_win.derwin(page_h, page_w, l_page_y, l_page_x)
+    r_page_win = book_win.derwin(page_h, page_w, r_page_y, r_page_x)
+    return (l_page_win, r_page_win)
 
 
 def invalid_size(stdscr):
     safe_addstr(stdscr, 0, 0, "Terminal too small")
     stdscr.noutrefresh()
 
+
 def load_book_art():
     with open(ART_PATH, "rb") as f:
             return tomllib.load(f)
 BOOK_ART = load_book_art()
-
-def compose_book(win: curses.window):
+def draw_book(win: curses.window):
     win_height, win_width = win.getmaxyx()
     win_width -= 1 # remove this line if 3 tabs are being used
-    if win_width%2 == 0:
+    if win_width%2 == 1:
         raise Exception("book width not valid!")
 
     for i in range(4):
@@ -56,6 +60,7 @@ def compose_book(win: curses.window):
         for i in range(5):
             safe_addstr(win, h, i, '│')
             safe_addstr(win, h, win_width - i - 1, '│')
+        safe_addstr(win, h, win_width, ' ')
 
     for el, data in BOOK_ART.items():
         start = (0, 0)
@@ -73,17 +78,17 @@ def compose_book(win: curses.window):
             safe_addstr(win, start[0] + i, start[1], line)
             # todo: add color
 
-
 def load_tab_art():
     with open(ART_PATH, "rb") as f:
         return tomllib.load(f)["tab"]["text"].splitlines()
 TAB_LINES = load_tab_art()
-
-def compose_tabs(win: curses.window, current_sect: int):
+def draw_tabs(win: curses.window, current_sect: int, SECTIONS):
     MAX_VISIBLE = 4
+
+    
     n = len(SECTIONS)
     if not 0 <= current_sect < n:
-        raise ValueError(f"compose_tabs: invalid current_sect {current_sect}")
+        raise ValueError(f"draw_tabs: invalid current_sect {current_sect}")
 
     win_height, _ = win.getmaxyx()
     full_h = len(TAB_LINES)
@@ -103,8 +108,7 @@ def compose_tabs(win: curses.window, current_sect: int):
 
     for i in range(displayed - 1, -1, -1):
         y, x = top + i * pitch, i
-        for row, line in enumerate(TAB_LINES):
-            safe_addstr(win, y + row, x, line)
+        draw_2d(win, y, x, TAB_LINES)
 
         label = SECTIONS[current_sect + i]
         for row, ch in enumerate(label):
