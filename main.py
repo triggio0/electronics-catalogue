@@ -1,15 +1,18 @@
 import time
 import curses
 from state_machine import Application
+from graphics.palette import init_colors
 
 
 
 def main(stdscr):
     try:
-        curses.curs_set(0)      # hide cursor
+        curses.curs_set(0)
     except curses.error:
         pass
 
+    
+    init_colors()
     app = Application(stdscr)
     stdscr.nodelay(True)
     

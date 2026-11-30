@@ -49,7 +49,7 @@ BOOK_ART = load_book_art()
 def draw_book(win: curses.window):
     win_height, win_width = win.getmaxyx()
     win_width -= 1 # remove this line if 3 tabs are being used
-    if win_width%2 == 1:
+    if win_width%2 == 0:
         raise Exception("book width not valid!")
 
     for i in range(4):

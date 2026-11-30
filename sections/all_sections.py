@@ -6,6 +6,6 @@ CLASS_NAMES = {
     # "cap": Capacitor,
 }
 
-def create_section(key, db):
+def create_section(key, db, pages):
     cls = CLASS_NAMES.get(key, Section)
-    return cls(key, db)
+    return cls(key, db, pages)

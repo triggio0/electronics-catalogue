@@ -2,6 +2,7 @@ import curses
 from rendering.book_composition import generate_book_window, generate_tabs_window, generate_pages_windows, draw_book, draw_tabs
 from sections.base import Pages
 from sections.all_sections import create_section
+from database import Database
 
 
 
@@ -9,6 +10,16 @@ class Application:
 
     SECTION_KEYS = ["cvr", "idx", "res", "cap", "ind", "dio", "led", "bjt", "mos", "rly", "fus", "pot", "msc"] # todo: remove?
 
+# resistors
+# capacitors
+# inductors
+# diodes
+# LEDs
+# BJTs
+# MOSFETs
+# relays
+# potentiometers
+# miscellaneous
 
     def __init__(self, stdscr):
 
@@ -19,8 +30,10 @@ class Application:
         # state
         self.current_section_indx = 0
 
+        db = Database()
+
         # sections
-        self.sections = {key: create_section(key, None) for key in self.SECTION_KEYS}
+        self.sections = {key: create_section(key, db, self.pages_win) for key in self.SECTION_KEYS}
 
     @property
     def current_section(self):
@@ -54,6 +67,8 @@ class Application:
             self._go_to_section(self.current_section_indx - 1)
         elif keypress == ord('d'):
             self._go_to_section(self.current_section_indx + 1)
+        else:
+            self.current_section.handle_keypress(keypress)
 
         self._render()
 
@@ -61,8 +76,8 @@ class Application:
         drew = False
 
         if self.chrome_dirty:
-            draw_book(self.stdscr)
-            draw_tabs(self.book_win, self.current_section_indx, self.SECTION_KEYS)
+            draw_book(self.book_win)
+            draw_tabs(self.tabs_win, self.current_section_indx, self.SECTION_KEYS)
             self.chrome_dirty = False
             self.current_section.dirty = True
             drew = True

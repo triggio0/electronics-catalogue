@@ -1,6 +1,6 @@
 import curses
 
-def safe_addstr(win, y, x, s):
+def safe_addstr(win, y, x, s, color= 0):
     h, w = win.getmaxyx()
     if y < 0 or y >= h or x >= w:
         return
@@ -8,7 +8,7 @@ def safe_addstr(win, y, x, s):
         s, x = s[-x:], 0
     s = s[: w - x]
     try:
-        win.addstr(y, x, s)
+        win.addstr(y, x, s, curses.color_pair(color))
     except curses.error:
         pass
 
