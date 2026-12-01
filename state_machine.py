@@ -34,6 +34,7 @@ class Application:
 
         # sections
         self.sections = {key: create_section(key, db, self.pages_win) for key in self.SECTION_KEYS}
+        
 
     @property
     def current_section(self):
@@ -55,7 +56,23 @@ class Application:
         self.chrome_dirty = True
 
 
+    # def update(self, keypress):
+        # if keypress == -1:
+        #     pass
+        # elif keypress == curses.KEY_RESIZE:
+        #     self.stdscr.clear()
+        #     self._build_screen()
+        #     self.stdscr.noutrefresh()
+        # elif self.current_section.typing:
+        #     self.current_section.handle_keypress(keypress)
+        # elif keypress == ord('a'):
+        #     self._go_to_section(self.current_section_indx - 1)
+        # elif keypress == ord('d'):
+        #     self._go_to_section(self.current_section_indx + 1)
+        # else:
+        #     self.current_section.handle_keypress(keypress)
     def update(self, keypress):
+        section = self.current_section
 
         if keypress == -1:
             pass
@@ -63,12 +80,15 @@ class Application:
             self.stdscr.clear()
             self._build_screen()
             self.stdscr.noutrefresh()
-        elif keypress == ord('a'):
+        elif not section.typing and keypress == ord('a'):
             self._go_to_section(self.current_section_indx - 1)
-        elif keypress == ord('d'):
+        elif not section.typing and keypress == ord('d'):
             self._go_to_section(self.current_section_indx + 1)
-        else:
-            self.current_section.handle_keypress(keypress)
+
+        self.current_section.handle_keypress(keypress)
+        self._render()
+        
+        
 
         self._render()
 

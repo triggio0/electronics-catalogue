@@ -1,6 +1,6 @@
-import json
 import sqlite3
 from pathlib import Path
+import re
 
 DB_PATH = Path(__file__).resolve().parent / "catalogue.db"
 
@@ -62,6 +62,69 @@ COMMON = [("id", "INTEGER PRIMARY KEY AUTOINCREMENT"),
           ("qty", "INTEGER NOT NULL DEFAULT 0"),
           ("notes", "TEXT NOT NULL DEFAULT ''")]
 
+# SI prefixes. Case matters here: m = milli, M = mega.
+SI_PREFIXES = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3,
+               "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
+_PRE  = r"(?P<pre>[Mm][Ee][Gg]|[pnuµmkKMG])?"
+_UNIT = r"(?P<unit>(?i:ohms?)|Ω|[RrFfHhVvAaWw]|%)?"
+_PLAIN_RE = re.compile(rf"^(?P<num>\d+(?:\.\d*)?|\.\d+)\s*{_PRE}{_UNIT}$")
+_RKM_RE   = re.compile(rf"^(?P<a>\d+)(?P<pre>[pnuµmkKMGRr])(?P<b>\d+){_UNIT}$")   # 4k7, 2M2, 4R7
+_TOKEN_RE = re.compile(r"^(?:(?P<col>[A-Za-z_]+):)?(?P<op>>=|<=|>|<|=)?(?P<body>.*)$")
+
+# words that mean "this boolean column has this value"
+FLAGS = {"smd": ("smd", 1), "smt": ("smd", 1), "tht": ("smd", 0), "polarized": ("polarized", 1)}
+
+REL_TOL = 1e-6   # relative tolerance for numeric comparisons (float noise)
+
+
+def parse_quantity(text: str):
+    """'4k7', '4,7k', '10uF', '100nF', '2.2Meg', '5%' -> list of candidate values, or None."""
+    text = text.strip().replace(",", ".")
+    m = _PLAIN_RE.match(text)
+    if m:
+        value, pre = float(m["num"]), m["pre"]
+    else:
+        m = _RKM_RE.match(text)
+        if not m:
+            return None
+        value, pre = float(f"{m['a']}.{m['b']}"), m["pre"]
+        if pre in ("R", "r"):
+            pre = None
+    if pre:
+        value *= SI_PREFIXES.get(pre, 1e6)      # any spelling of "meg" -> 1e6
+    if m["unit"] == "%":
+        return [value, value / 100]             # tolerance may be stored as 5 or 0.05
+    return [value]
+
+
+def _numeric_alternatives(op, body):
+    """-> list of alternatives, each a list of (sql_op, value) that must all hold; None if not numeric."""
+    if ".." in body and not op:                 # range: 1k..10k, 1k.. , ..10k
+        lo_txt, _, hi_txt = body.partition("..")
+        lo = parse_quantity(lo_txt) if lo_txt else None
+        hi = parse_quantity(hi_txt) if hi_txt else None
+        if (lo_txt and not lo) or (hi_txt and not hi) or not (lo or hi):
+            return None
+        conds = []
+        if lo: conds.append((">=", lo[0]))
+        if hi: conds.append(("<=", hi[0]))
+        return [conds]
+    vals = parse_quantity(body)
+    if not vals:
+        return None
+    if op in (">", ">=", "<", "<="):
+        return [[(op, vals[0])]]
+    return [[("=", v)] for v in vals]
+
+
+def _cond(col, op, v):
+    e = abs(v) * REL_TOL
+    if op == "=":  return f'ABS("{col}" - ?) <= ?', [v, e]
+    if op == ">=": return f'"{col}" >= ?', [v - e]
+    if op == ">":  return f'"{col}" > ?',  [v + e]
+    if op == "<=": return f'"{col}" <= ?', [v + e]
+    return f'"{col}" < ?', [v - e]              # "<"
+
 class Database:
     def __init__(self, path=DB_PATH):
         self.conn = sqlite3.connect(path)
@@ -75,23 +138,6 @@ class Database:
     def columns(section):
         """All column names of a section, common ones first."""
         return [n for n, _ in COMMON + SCHEMAS[section]]
-
-    def get_entries(self, section: str, search=None, order="id", descending=False)->list[dict]:
-        if section not in SCHEMAS:
-            return []
-        if order not in self.columns(section):
-            raise ValueError(f"{section!r} has no column {order!r}")
-
-        sql = f'SELECT * FROM "{section}"'
-        params = []
-        if search:
-            # search every text column, plus notes
-            text_cols = [n for n, t in SCHEMAS[section] if t == "TEXT"] + ["notes"]
-            sql += " WHERE " + " OR ".join(f'"{c}" LIKE ?' for c in text_cols)
-            params = [f"%{search}%"] * len(text_cols)
-        sql += f' ORDER BY "{order}" {"DESC" if descending else "ASC"}'
-
-        return [dict(r) for r in self.conn.execute(sql, params)]
 
     def add_entry(self, section: str, component: dict):
         valid = set(self.columns(section)) - {"id"}
@@ -107,5 +153,87 @@ class Database:
         )
         self.conn.commit()
 
+    @staticmethod
+    def _kinds(section):
+        return {n: ("text" if t.startswith("TEXT") else "num") for n, t in COMMON + SCHEMAS[section]}
+
+    def _resolve_column(self, section, name):
+        """Exact column name or unique prefix ('tol' -> 'tolerance'); None if unknown/ambiguous."""
+        name, cols = name.lower(), self.columns(section)
+        if name in cols:
+            return name
+        hits = [c for c in cols if c.startswith(name)]
+        return hits[0] if len(hits) == 1 else None
+
+    def _token_clause(self, section, token):
+        """One search token -> (sql, params). Columns inside a token are OR-ed."""
+        kinds = self._kinds(section)
+        col, op, body = None, None, token
+
+        m = _TOKEN_RE.match(token)
+        if m:
+            scope = self._resolve_column(section, m["col"]) if m["col"] else None
+            if scope or not m["col"]:           # unknown "foo:" prefix -> treat the whole token as text
+                col, op, body = scope, m["op"], m["body"]
+        if not body:                            # "res:" or ">" typed so far -> ignore for now
+            return None, []
+
+        if col:
+            text_cols = [col] if kinds[col] == "text" else []
+            num_cols  = [col] if kinds[col] == "num" else []
+        else:                                   # unscoped numbers only hit real-valued columns
+            text_cols = [c for c, k in kinds.items() if k == "text"]
+            num_cols  = [n for n, t in SCHEMAS[section] if t == "REAL"]
+
+        parts, params = [], []
+
+        alts = _numeric_alternatives(op, body)
+        if alts:
+            for c in num_cols:
+                or_parts = []
+                for conds in alts:
+                    and_parts = []
+                    for sop, v in conds:
+                        sql, p = _cond(c, sop, v)
+                        and_parts.append(sql)
+                        params += p
+                    or_parts.append("(" + " AND ".join(and_parts) + ")")
+                parts.append("(" + " OR ".join(or_parts) + ")")
+
+        if not col and op is None and body.lower() in FLAGS:
+            flag_col, flag_val = FLAGS[body.lower()]
+            if flag_col in kinds:
+                parts.append(f'"{flag_col}" = ?')
+                params.append(flag_val)
+
+        if op is None or alts is None:          # plain text match (case-insensitive for ASCII)
+            like = "%" + body.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+            for c in text_cols:
+                parts.append(f'"{c}" LIKE ? ESCAPE \'!\'')
+                params.append(like)
+
+        return (" OR ".join(parts) or "0"), params
+
+    def get_entries(self, section: str, search=None, order="id", descending=False) -> list[dict]:
+        if section not in SCHEMAS:
+            return []
+        if order not in self.columns(section):
+            raise ValueError(f"{section!r} has no column {order!r}")
+
+        sql = f'SELECT * FROM "{section}"'
+        params = []
+        where = []
+        for token in (search or "").split():
+            clause, p = self._token_clause(section, token)
+            if clause:
+                where.append(f"({clause})")
+                params += p
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += f' ORDER BY "{order}" {"DESC" if descending else "ASC"}'
+
+        return [dict(r) for r in self.conn.execute(sql, params)]
+
     def close(self):
         self.conn.close()
+

@@ -3,9 +3,13 @@ import tomllib
 from pathlib import Path
 from rendering.helpers import draw_2d, safe_addstr
 from database import Database
+from graphics.palette import Color
 
 LARGE_WORDS_PATH = Path(__file__).resolve().parent.parent / "graphics" / "large_words.toml"
 COMPONENTS_ART_PATH = Path(__file__).resolve().parent.parent / "graphics" / "components_art.toml"
+
+BACKSPACE_KEYS = (curses.KEY_BACKSPACE, 127, 8)
+ENTER_KEYS = (10, 13, curses.KEY_ENTER)
 
 def load_large_words():
     with open(LARGE_WORDS_PATH, "rb") as f:
@@ -24,57 +28,105 @@ class Pages:
         self.h, self.w = self.left.getmaxyx()
 
 
+
+
 class Section:
-    def __init__(self, key: str, database: Database  , pages: Pages):
+    def __init__(self, key: str, database: Database, pages: Pages):
         self.key = key
         self.database = database
         self.dirty = True
         self.large_word = LARGE_WORDS[key]
         self.component_art = COMPONENTS_ART[key]
 
-        self.rows = []          # list of tuples/dicts from the database
-        self.columns = [("id", 5, 1), ("resistance", 12, 3), ("tolerance", 11, 4), ('power', 7, 5), ("bands", 7, 6), ("smd", 6, 7), ("package", 10, 8), ("notes", 20, 9), ("qty", 5, 2)] # (header, min width, priority (1 is highest)) - order is as visualized
-        self.selected = 0
+        self.rows = []      # list of tuples/dicts from the database
+        self.columns = []   # (header, min width, priority (1 is highest)) - order is as visualized
+        self.selected_entry = 0
+        self.selected_col = ""
+        self._last_col = ""
         self.scroll = 0
 
-        if key != 'res': return
+        self.table_h, self.table_w, self.table_y, self.table_x = 0, 0, 0, 0
+
+        # input for update()
+        self.scroll_command = 0     # +1/-1 scroll down/up, 0 do nothing
+        self.select_col_command = 0 # +1/-1 next/previous, 0 do nothing
+        self.enter = False
+        self.typing = False
+        # self.last_keypress = 0
+        
+
+        # output of update()
+        self.header_distrib = []
+        self.all_entries = []
+        self.sorting_col = "id"
+        self.reversed_sort = False
+        self.SEARCHBAR_TEXT_BASE = "press [s] to search for a component..."
+        self.searchbar_buffer = ""
+
+        # self.update()
+
+
+    def do_checks(self):
+        if not self.columns: return
         try:
             local_column_names = {col[0] for col in self.columns}
-            db_column_names = set(database.columns(key))
+            db_column_names = set(self.database.columns(self.key))
             if local_column_names != db_column_names:
-                raise Exception(f"column names do not correspond to database values for section {key}")
-        except KeyError:
-            pass
+                raise Exception(f"column names do not correspond to database values for section {self.key}")
+        except KeyError: pass
+
 
     def draw(self, pages: Pages):
+        self._generate_table_sizing(pages.right)
+        self._generate_searchbar_sizing(pages.right)
+        self.update()
         pages.left.erase()
         pages.right.erase()
         self.draw_title(pages.left)
         self.draw_art(pages.left)
         self.draw_left_extras(pages.left)
+        self.draw_searchbar(pages.right)
         self.draw_table(pages.right)
         self.dirty = False
 
-
     def handle_keypress(self, keypress):
-        if keypress == ord('n'):
-            self.add_component()
-        elif keypress == ord('r'):
-            self.update_component_count(self.highlited_component, 0)
-        elif keypress == ord('+') or keypress == ord('='):
-            pass
-        elif keypress == ord('-'):
-            pass
-        elif keypress == curses.KEY_UP:
-            pass
-        elif keypress == curses.KEY_DOWN:
-            pass
-        elif keypress == curses.KEY_LEFT:
-            pass
-        elif keypress == curses.KEY_RIGHT:
-            pass
-        elif self.key == curses.KEY_BTAB:
-            pass
+        if keypress == -1:      # no input: don't force a redraw
+            return
+        if self.typing:
+            self._handle_typing_key(keypress)
+        else:
+            self._handle_navigation_key(keypress)
+        self.dirty = True
+
+    def _handle_typing_key(self, key):
+        if key in BACKSPACE_KEYS:
+            self.searchbar_buffer = self.searchbar_buffer[:-1]
+        elif key == 27: # esc
+            self.typing = False
+            self.searchbar_buffer = ""
+            self.selected_entry = 0
+        elif key in ENTER_KEYS:
+            self.typing = False
+            self.selected_entry = 0
+        elif 32 <= key <= 126:
+            self.searchbar_buffer += chr(key)
+
+    def _handle_navigation_key(self, key):
+        if key == ord('s'):
+            self.typing = True
+            self._last_col = self.selected_col or self._last_col
+            self.selected_col = ""
+            self.selected_entry = -1
+        elif key == curses.KEY_UP:
+            self.scroll_command = -1
+        elif key == curses.KEY_DOWN:
+            self.scroll_command = 1
+        elif key == curses.KEY_LEFT:
+            self.select_col_command = -1
+        elif key == curses.KEY_RIGHT:
+            self.select_col_command = 1
+        elif key in ENTER_KEYS:
+            self.enter = True
 
 
     def draw_title(self, win):
@@ -83,55 +135,17 @@ class Section:
         large_word_y, large_word_x = (1, 1)
         draw_2d(win, large_word_y, large_word_x, lage_section_name_lines)
 
-    def update_component_count(self, highlighted_component, n):
-        pass
-
     def _generate_table_sizing(self, page):
-        UPPER_BORDER, LOWER_BORDER, SIDES_BORDER = (4, 2, 3)
+        UPPER_BORDER, LOWER_BORDER, SIDES_BORDER = (5, 1, 3)
         page_h, page_w = page.getmaxyx()
-        table_h, table_w = (page_h - (UPPER_BORDER + LOWER_BORDER), page_w - 2*SIDES_BORDER)
-        table_y, table_x = (UPPER_BORDER, SIDES_BORDER)
-        if table_h % 2 == 1: table_h -= 1
-        return (table_h, table_w, table_y, table_x)
-    
-    # def draw_table(self, win):
-    #     h, w = self.table_h, self.table_w
-    #     header_h = 2                       # header + separator line
-    #     visible = max(0, h - header_h)
+        self.table_h, self.table_w = (page_h - (UPPER_BORDER + LOWER_BORDER), page_w - 2*SIDES_BORDER)
+        self.table_y, self.table_x = (UPPER_BORDER, SIDES_BORDER)
 
-    #     if self.selected < self.scroll:
-    #         self.scroll = self.selected
-    #     elif self.selected >= self.scroll + visible:
-    #         self.scroll = self.selected - visible + 1
-
-    #     x = self.table_x
-    #     for name, width in self.columns:
-    #         safe_addstr(win, self.table_y, x, name.ljust(width))
-    #         x += width + 1
-    #     safe_addstr(win, self.table_y + 1, self.table_x, "─" * (w - 1))
-
-    #     # rows
-    #     attr = ord('B')
-    #     for i, row in enumerate(self.rows[self.scroll : self.scroll + visible]):
-    #         y = self.table_y + header_h + i
-
-             
-    #         if attr == ord('A'): attr = ord('B')
-    #         else: attr = ord('A')
-    #         if self.scroll + i == self.selected: attr = ord('C')
-    #         x = self.table_x
-
-    #         # TODO: fix
-    #         for (name, width), cell in zip(self.columns, row):
-    #             text = str(cell)[:width].ljust(width, ' ')
-    #             safe_addstr(win, y, x, text, attr)
-    #             x += width + 1
-
-    #     # scroll indicators
-    #     if self.scroll > 0:
-    #         safe_addstr(win, header_h, w - 2, "▲")
-    #     if self.scroll + visible < len(self.rows):
-    #         safe_addstr(win, h - 1, w - 2, "▼")
+    def _generate_searchbar_sizing(self, page):
+        UPPER_BORDER, SIDES_BORDER, HEIGHT = (1, 1, 3)
+        page_h, page_w = page.getmaxyx()
+        self.searchbar_h, self.searchbar_w = (HEIGHT, page_w - 2*SIDES_BORDER)
+        self.searchbar_y, self.searchbar_x = (UPPER_BORDER, SIDES_BORDER)
 
     def _get_column_distribution(self, table_width):
         order_of_importance = sorted(self.columns, key=lambda x: x[2])
@@ -141,12 +155,14 @@ class Section:
         largest_size = 0
         for column in order_of_importance:
             cost = column[1] + 1
-            if available_w - cost < 0: continue
+            if available_w - cost < 0: break
             available_w -= cost
             visualized_columns.append(column[0])
             if column[1] > largest_size: largest_size = column[1]
 
-        to_distribute_each = available_w // len(visualized_columns)
+        try:
+            to_distribute_each = available_w // len(visualized_columns)
+        except ZeroDivisionError: to_distribute_each = 0
         extra = available_w - (to_distribute_each * len(visualized_columns))
         extra_already_assigned = False
 
@@ -161,8 +177,6 @@ class Section:
             else:
                 final_ditrib.append((column[0], column[1] + to_distribute_each))
 
-        if not visualized_columns:
-            return []
         return final_ditrib
 
     def _fit(self, text, width, ellipsis="..."):
@@ -174,48 +188,131 @@ class Section:
         return text[:width - len(ellipsis)] + ellipsis
 
     def draw_table(self, win):
-        t_h, t_w, t_y, t_x = self._generate_table_sizing(win)
-        
-        header_distrib = self._get_column_distribution(t_w)
-        all_entries = self.database.get_entries(self.key)
-        all_entries = self.format_entries(all_entries)
-        visible_entries = min((t_h - 2), len(all_entries))
+        n_entries = len(self.all_entries)
+        capacity = max(0, self.table_h - 2)
 
-        for _ in range (100):
-            if self.selected >= self.scroll + visible_entries:
-                self.scroll += 1
-            elif self.selected < self.scroll:
-                self.scroll -= 1
-            else: break
+        if self.selected_entry != -1:
+            self.selected_entry = max(0, min(self.selected_entry, n_entries - 1)) if n_entries else 0
+            if self.selected_entry < self.scroll:
+                self.scroll = self.selected_entry
+            elif self.selected_entry >= self.scroll + capacity:
+                self.scroll = self.selected_entry - capacity + 1
+            self.scroll = max(0, min(self.scroll, max(0, n_entries - capacity)))
 
-        x = t_x
-        for name, width in header_distrib:
-            safe_addstr(win, t_y, x, name.ljust(width))
+        x = self.table_x
+        for i, (name, width) in enumerate(self.header_distrib): 
+            if self.selected_col == name: color = Color.HEADER_SELECTED
+            else: color = Color.HEADER
+
+            text = name
+            if self.sorting_col == name:
+                if self.reversed_sort: text += " ▼"
+                else: text += " ▲"
+            safe_addstr(win, self.table_y, x, text.ljust(width), color)
             x += width + 1
-        safe_addstr(win, t_y + 1, t_x, "─" * t_w)
+        safe_addstr(win, self.table_y + 1, self.table_x, "─" * self.table_w)
 
-        color = ord('A') if self.scroll % 2 == 0 else ord('B')
-        for i in range(self.scroll, (self.scroll + visible_entries)):
+        color = Color.ROW_EVEN if self.scroll % 2 == 0 else Color.ROW_ODD
+        for i in range(self.scroll, min(self.scroll + capacity, n_entries)):
+            color = Color.ROW_EVEN if i % 2 == 0 else Color.ROW_ODD
+            if i == self.selected_entry:
+                color = Color.ROW_SELECTED
             string = ""
-            for col in header_distrib:
-                type = col[0]
-                content = all_entries[i][type]
-                string += self._fit(content, col[1]) + " "
-            safe_addstr(win, t_y + 2 + (i - self.scroll), t_x, string, color)
-            if color == ord('A'): color = ord('B')
-            else: color = ord('A')
+            for name, width in self.header_distrib:
+                string += self._fit(self.all_entries[i][name], width) + " "
+            safe_addstr(win, self.table_y + 2 + (i - self.scroll), self.table_x, string, color)
+
+    def draw_searchbar(self, win):
+        text_w = self.searchbar_w - 11
+        text = self.SEARCHBAR_TEXT_BASE
+        color = Color.SEARCH_HINT
+        if self.typing or self.searchbar_buffer:
+            text = self.searchbar_buffer
+            color = Color.SEARCH_TEXT
+        text = self._fit(text, text_w)
+        safe_addstr(win, self.searchbar_y, self.searchbar_x, f"  _   .{'─' * (text_w + 2)}.")
+        safe_addstr(win, self.searchbar_y + 1, self.searchbar_x, f" (@)  │{' ' * (text_w + 2)}│")
+        safe_addstr(win, self.searchbar_y + 2, self.searchbar_x, f" /    `{'─' * (text_w + 2)}'")
+        safe_addstr(win, self.searchbar_y + 1, self.searchbar_x + 8, text, color)
+        
+
+
+    def update(self):
+        self.header_distrib = self._get_column_distribution(self.table_w)
+
+        # sorting
+        if self.enter and self.selected_col != "":
+            self.sorting_col = self.selected_col
+            self.reversed_sort = not self.reversed_sort
+        self.enter = False
+
+
+        search = self.searchbar_buffer or None
+        self.all_entries = self.format_entries(
+            self.database.get_entries(self.key, search, self.sorting_col, self.reversed_sort)
+        )
+        n = len(self.all_entries)
+        col_names = [name for name, _ in self.header_distrib]
+
+        # header mode (not while typing)
+        if self.selected_entry == -1 and not self.typing and self.selected_col not in col_names:
+            if self._last_col in col_names:
+                self.selected_col = self._last_col
+            else:
+                self.selected_col = col_names[0] if col_names else ""
+
+        # vertical movement
+        if self.scroll_command == 1:
+            if self.selected_entry == -1:
+                if n > 0:
+                    self._last_col = self.selected_col
+                    self.selected_col = ""
+                    self.selected_entry = 0
+            else:
+                if self.selected_entry == n - 1:
+                    self.selected_entry = 0
+                else:
+                    self.selected_entry += 1
+        elif self.scroll_command == -1:
+            if self.selected_entry > 0:
+                self.selected_entry -= 1
+            elif self.selected_entry == 0:
+                self.selected_entry = -1
+                self.selected_col = self._last_col if self._last_col in col_names \
+                    else (col_names[0] if col_names else "")
+            elif self.selected_entry == -1:
+                self.selected_entry = n
+                self.selected_col = ""
+        self.scroll_command = 0
+
+        if self.selected_entry >= n:
+            self.selected_entry = n - 1
+            if self.selected_entry == -1:
+                self.selected_col = col_names[0] if col_names else ""
+
+        # horizontal movement
+        if self.select_col_command != 0 and self.selected_entry == -1 and col_names:
+            i = col_names.index(self.selected_col) if self.selected_col in col_names else 0
+            i = max(0, min(i + self.select_col_command, len(col_names) - 1))
+            self.selected_col = col_names[i]
+        self.select_col_command = 0
+
+
+            
+            
+
+        
 
 
     def format_entries(self, entries): return entries
     def handle_section_keypress(self, keypress): return False
     def draw_art(self, win): ...
     def draw_left_extras(self, win): ...
-    def add_component(self): ...
 
 
 
     # def _draw_component_art(self):
     #     if not self.component_art_lines: return
-    #     component_art_h, component_art_w = (len(self.component_art_lines), len(self.component_art_lines[0]))
-    #     component_art_y, component_art_x = (13, (self.win_w - component_art_w)//2 ) # todo: decide spacing
-    #     draw_2d(self.l_win, component_art_y, component_art_x, self.component_art_lines)
+    #     component_artable_h, component_artable_w = (len(self.component_art_lines), len(self.component_art_lines[0]))
+    #     component_artable_y, component_artable_x = (13, (self.win_w - component_artable_w)//2 ) # todo: decide spacing
+    #     draw_2d(self.l_win, component_artable_y, component_artable_x, self.component_art_lines)

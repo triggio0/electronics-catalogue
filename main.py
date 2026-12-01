@@ -1,9 +1,10 @@
 import time
 import curses
+import os
 from state_machine import Application
 from graphics.palette import init_colors
 
-
+os.environ.setdefault("ESCDELAY", "25")
 
 def main(stdscr):
     try:
